@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ico binary
+*.png binary
+*.webp binary
+*.tgs binary
+*.webm binary

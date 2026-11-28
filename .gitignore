@@ -1,0 +1,20 @@
+.tools/
+.dart_tool/
+build/
+downloads/
+.flutter-plugins-dependencies
+.idea/
+.vs/
+
+# Local credentials and downloaded packs
+.env
+.env.*
+!.env.example
+bot-token.dpapi*
+.tgpictoqq/
+QQ-PNG-*/
+QQ-Stickers-*/
+[0-9][0-9][0-9]*_*.webp
+[0-9][0-9][0-9]*_*.png
+[0-9][0-9][0-9]*_*.tgs
+[0-9][0-9][0-9]*_*.webm
