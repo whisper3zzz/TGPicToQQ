@@ -23,13 +23,16 @@ void main() {
   });
   Future<ProcessResult> runCli(List<String> arguments,
       {String token = ''}) async {
-    final result = await Process.run(Platform.resolvedExecutable, [
-      'bin/tgpictoqq.dart',
-      ...arguments
-    ], environment: {
-      'TELEGRAM_BOT_TOKEN': token,
-      'LOCALAPPDATA': profile.path
-    });
+    final result = await Process.run(
+      Platform.resolvedExecutable,
+      ['bin/tgpictoqq.dart', ...arguments],
+      environment: {
+        'TELEGRAM_BOT_TOKEN': token,
+        'LOCALAPPDATA': profile.path,
+      },
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
     check(
         !result.stdout.toString().contains(':fixture') &&
             !result.stderr.toString().contains(':fixture'),
@@ -37,18 +40,50 @@ void main() {
     return result;
   }
 
-  test('help describes downloads and credentials', () async {
+  test('help describes downloads, export and credentials', () async {
     final help = await runCli(['--help']);
     expect(help.exitCode, 0);
     expect(
         help.stdout,
         allOf(contains('--output'), contains('--save-token'),
-            contains('--forget-token')));
+            contains('--forget-token'), contains('--proxy'),
+            contains('--export-only'), contains('--preset')));
   });
-  test('a missing output directory produces a usage error', () async {
+  test('invalid flags produce usage errors', () async {
     final invalid = await runCli(['--output']);
     expect(invalid.exitCode, 64);
     expect(invalid.stderr, contains('--output'));
+
+    final badProxy = await runCli(['--proxy', 'socks5://127.0.0.1:1080', 'Mixed']);
+    expect(badProxy.exitCode, 64);
+
+    final badConcurrency = await runCli(['--concurrency', '99', 'Mixed']);
+    expect(badConcurrency.exitCode, 64);
+
+    final badPreset = await runCli(['--preset', 'unknown', '--export-only', '.']);
+    expect(badPreset.exitCode, 64);
+  });
+  test('export-only converts offline pack without token', () async {
+    final pack = await profile.createTemp('offline-pack-');
+    final fixtures = Directory('../../apps/desktop/test/fixtures').absolute;
+    await File.fromUri(fixtures.uri.resolve('static.webp'))
+        .copy(packFile(pack, '001_static.webp').path);
+    await File.fromUri(fixtures.uri.resolve('motion.webm'))
+        .copy(packFile(pack, '002_motion.webm').path);
+    final result = await runCli([
+      '--export-only',
+      pack.path,
+      '--preset',
+      'qq',
+      '--white-bg',
+    ]);
+    expect(result.exitCode, 0, reason: result.stderr.toString());
+    expect(result.stdout.toString(), contains('1 张 PNG、1 张 GIF'));
+    final exportedFiles = await pack
+        .list(recursive: true)
+        .where((e) => e is File && (e.path.endsWith('.png') || e.path.endsWith('.gif')))
+        .length;
+    expect(exportedFiles, 2);
   });
   test('noninteractive downloads require credentials', () async {
     final noToken = await runCli(['Mixed']);

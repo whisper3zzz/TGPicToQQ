@@ -58,8 +58,11 @@ Future<void> _syncPack() async {
   final working = await Directory('.dart_tool').absolute.create(recursive: true);
   final scratch = await working.createTemp('sync-test-');
   final pack = await Directory.fromUri(scratch.uri.resolve('Pack/')).create();
-  final client = StickerDownloader('123:fixture',
-      apiOrigin: Uri.http('127.0.0.1:${server.port}', ''));
+  final client = StickerDownloader(
+    '123:fixture',
+    apiOrigin: Uri.http('127.0.0.1:${server.port}', ''),
+    concurrency: 1,
+  );
   Future<DownloadSummary> run({bool failedOnly = false}) =>
       client.downloadSet('Pack', output: scratch, failedOnly: failedOnly);
   Future<void> damage(String name, String id) =>

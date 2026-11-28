@@ -2,11 +2,12 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../widgets/folder_picker.dart';
 import '../services/animation.dart';
 import '../services/sticker_pack.dart';
+import '../widgets/folder_picker.dart';
 
 enum _Filter { all, still, animated }
 
@@ -15,9 +16,18 @@ class PackScreen extends StatefulWidget {
     super.key,
     required this.directory,
     this.allowRetry = true,
+    this.exportPreset = ExportPreset.qqStandard,
+    this.whiteBackground = false,
+    this.onExportPresetChanged,
+    this.onWhiteBackgroundChanged,
   });
+
   final Directory directory;
   final bool allowRetry;
+  final ExportPreset exportPreset;
+  final bool whiteBackground;
+  final ValueChanged<ExportPreset>? onExportPresetChanged;
+  final ValueChanged<bool>? onWhiteBackgroundChanged;
 
   @override
   State<PackScreen> createState() => _PackScreenState();
@@ -29,8 +39,11 @@ class _PackScreenState extends State<PackScreen> {
   String? _sourceName;
   final _selected = <PackSticker>{};
   _Filter _filter = _Filter.all;
+  late ExportPreset _preset = widget.exportPreset;
+  late bool _whiteBackground = widget.whiteBackground;
   bool _loading = true;
   Future<void>? _pendingExport;
+  ExportCancelToken? _cancelToken;
   bool get _exporting => _pendingExport != null;
   late final AppLifecycleListener _lifecycle;
   int _processed = 0, _exportTotal = 0;
@@ -42,6 +55,7 @@ class _PackScreenState extends State<PackScreen> {
     super.initState();
     _lifecycle = AppLifecycleListener(
       onExitRequested: () async {
+        _cancelToken?.cancel();
         await _pendingExport;
         return AppExitResponse.exit;
       },
@@ -52,8 +66,14 @@ class _PackScreenState extends State<PackScreen> {
   @override
   void dispose() {
     _lifecycle.dispose();
+    _cancelToken?.cancel();
     super.dispose();
   }
+
+  ExportOptions get _currentOptions => ExportOptions.fromPreset(
+    _preset,
+    whiteBackground: _whiteBackground,
+  );
 
   Future<void> _load() async {
     setState(() {
@@ -66,19 +86,21 @@ class _PackScreenState extends State<PackScreen> {
     });
     try {
       final pack = await loadPack(widget.directory);
-      if (mounted)
+      if (mounted) {
         setState(() {
           _items = pack.stickers;
           _failedDownloads = pack.failures;
           _sourceName = pack.name;
         });
+      }
     } on FormatException {
       if (mounted) setState(() => _readError = '本地清单无法读取，请重新同步整包。');
     } on FileSystemException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _readError = '无法读取文件夹 · ${e.osError?.message ?? e.message}',
         );
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -90,32 +112,76 @@ class _PackScreenState extends State<PackScreen> {
 
   void _startExport(List<PackSticker> batch) {
     if (batch.isEmpty || _exporting) return;
+    final token = ExportCancelToken();
     setState(() {
       _processed = 0;
       _exportTotal = batch.length;
       _writeError = null;
       _result = null;
-      _pendingExport = _export(batch);
+      _cancelToken = token;
+      _pendingExport = _export(batch, token);
     });
   }
 
-  Future<void> _export(List<PackSticker> batch) async {
+  void _cancelExport() {
+    _cancelToken?.cancel();
+  }
+
+  Future<void> _export(
+    List<PackSticker> batch,
+    ExportCancelToken cancelToken,
+  ) async {
     try {
       final result = await exportStickers(
         widget.directory,
         batch,
+        options: _currentOptions,
+        cancelToken: cancelToken,
         onProgress: (done, _) {
           if (mounted) setState(() => _processed = done);
         },
       );
       if (mounted) setState(() => _result = result);
     } on FileSystemException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _writeError = '无法写入导出目录 · ${e.osError?.message ?? e.message}',
         );
+      }
     } finally {
-      if (mounted) setState(() => _pendingExport = null);
+      if (mounted) {
+        setState(() {
+          _pendingExport = null;
+          _cancelToken = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _copySticker(PackSticker sticker) async {
+    try {
+      final file = await prepareClipboardStickerFile(
+        sticker,
+        options: _currentOptions,
+      );
+      await copyFileToClipboard(file);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('已复制 ${sticker.name}，可直接粘贴到 QQ')),
+        );
+      }
+    } on FormatException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('复制失败，请稍后重试。')));
+      }
     }
   }
 
@@ -139,9 +205,11 @@ class _PackScreenState extends State<PackScreen> {
     try {
       await openInExplorer(directory);
     } on ProcessException {
-      if (mounted)
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: SelectableText(directory.path)));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: SelectableText(directory.path)),
+        );
+      }
     }
   }
 
@@ -287,7 +355,7 @@ class _PackScreenState extends State<PackScreen> {
                         gridDelegate:
                             const SliverGridDelegateWithMaxCrossAxisExtent(
                               maxCrossAxisExtent: 190,
-                              mainAxisExtent: 158,
+                              mainAxisExtent: 164,
                               mainAxisSpacing: 12,
                               crossAxisSpacing: 12,
                             ),
@@ -300,6 +368,7 @@ class _PackScreenState extends State<PackScreen> {
                             onSelect: !_exporting
                                 ? () => _toggle(sticker)
                                 : null,
+                            onCopy: () => _copySticker(sticker),
                           );
                         },
                       ),
@@ -329,7 +398,9 @@ class _PackScreenState extends State<PackScreen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        '已导出 ${[if (result.png > 0 || result.gif == 0) "${result.png} 张 PNG", if (result.gif > 0) "${result.gif} 张 GIF"].join("、")}',
+                        result.cancelled
+                            ? '已取消导出（已保留 ${result.png} 张 PNG、${result.gif} 张 GIF）'
+                            : '已导出 ${[if (result.png > 0 || result.gif == 0) "${result.png} 张 PNG", if (result.gif > 0) "${result.gif} 张 GIF"].join("、")}',
                       ),
                       if (result.directory case final output?)
                         Tooltip(
@@ -347,6 +418,42 @@ class _PackScreenState extends State<PackScreen> {
                         ),
                     ],
                   ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (final preset in ExportPreset.values)
+                        Tooltip(
+                          message: preset.summary,
+                          child: ChoiceChip(
+                            label: Text(preset.label),
+                            visualDensity: VisualDensity.compact,
+                            selected: _preset == preset,
+                            onSelected: _exporting
+                                ? null
+                                : (_) {
+                                    setState(() => _preset = preset);
+                                    widget.onExportPresetChanged?.call(preset);
+                                  },
+                          ),
+                        ),
+                      FilterChip(
+                        label: const Text('白底'),
+                        visualDensity: VisualDensity.compact,
+                        selected: _whiteBackground,
+                        onSelected: _exporting
+                            ? null
+                            : (value) {
+                                setState(() => _whiteBackground = value);
+                                widget.onWhiteBackgroundChanged?.call(value);
+                              },
+                      ),
+                    ],
+                  ),
+                ),
                 Row(
                   children: [
                     Expanded(
@@ -362,6 +469,14 @@ class _PackScreenState extends State<PackScreen> {
                             : '已选 ${_selected.length} 张，含 $animationCount 张动画',
                       ),
                     ),
+                    if (_exporting) ...[
+                      OutlinedButton.icon(
+                        onPressed: _cancelExport,
+                        icon: const Icon(Icons.close),
+                        label: const Text('取消导出'),
+                      ),
+                      const SizedBox(width: 10),
+                    ],
                     FilledButton.icon(
                       onPressed: batch.isEmpty || _exporting
                           ? null
@@ -385,10 +500,13 @@ class _StickerTile extends StatelessWidget {
     required this.sticker,
     required this.selected,
     required this.onSelect,
+    required this.onCopy,
   });
+
   final PackSticker sticker;
   final bool selected;
   final VoidCallback? onSelect;
+  final VoidCallback onCopy;
 
   Widget _picture({int? cacheWidth}) => Image.file(
     sticker.file,
@@ -427,15 +545,7 @@ class _StickerTile extends StatelessWidget {
                         padding: const EdgeInsets.all(8),
                         child: isStatic
                             ? _picture(cacheWidth: 240)
-                            : Center(
-                                child: Icon(
-                                  sticker.format == StickerFormat.tgs
-                                      ? Icons.animation
-                                      : Icons.movie_outlined,
-                                  size: 40,
-                                  color: colors.secondary,
-                                ),
-                              ),
+                            : _AnimatedThumbnail(sticker: sticker),
                       ),
                     ),
                     Positioned(
@@ -474,9 +584,14 @@ class _StickerTile extends StatelessWidget {
                               height: 300,
                               child: isStatic
                                   ? InteractiveViewer(child: _picture())
-                                  : _AnimationPlayer(file: sticker.file),
+                                  : _AnimationPlayer(sticker: sticker),
                             ),
                             actions: [
+                              TextButton.icon(
+                                onPressed: onCopy,
+                                icon: const Icon(Icons.copy_outlined, size: 18),
+                                label: const Text('复制'),
+                              ),
                               TextButton(
                                 onPressed: () => Navigator.pop(context),
                                 child: const Text('关闭'),
@@ -484,6 +599,16 @@ class _StickerTile extends StatelessWidget {
                             ],
                           ),
                         ),
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 0,
+                      right: 0,
+                      child: IconButton(
+                        tooltip: '复制 ${sticker.name}',
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.copy_outlined, size: 16),
+                        onPressed: onCopy,
                       ),
                     ),
                   ],
@@ -522,25 +647,84 @@ class _StickerTile extends StatelessWidget {
   }
 }
 
+class _AnimatedThumbnail extends StatefulWidget {
+  const _AnimatedThumbnail({required this.sticker});
+  final PackSticker sticker;
+
+  @override
+  State<_AnimatedThumbnail> createState() => _AnimatedThumbnailState();
+}
+
+class _AnimatedThumbnailState extends State<_AnimatedThumbnail> {
+  late final Future<Uint8List?> _thumb = animationThumbnail(widget.sticker.file);
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return FutureBuilder<Uint8List?>(
+      future: _thumb,
+      builder: (_, snapshot) {
+        final bytes = snapshot.data;
+        if (bytes != null) {
+          return Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            gaplessPlayback: true,
+          );
+        }
+        return Center(
+          child: Icon(
+            widget.sticker.format == StickerFormat.tgs
+                ? Icons.animation
+                : Icons.movie_outlined,
+            size: 40,
+            color: colors.secondary,
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _AnimationPlayer extends StatefulWidget {
-  const _AnimationPlayer({required this.file});
-  final File file;
+  const _AnimationPlayer({required this.sticker});
+  final PackSticker sticker;
   @override
   State<_AnimationPlayer> createState() => _AnimationPlayerState();
 }
 
 class _AnimationPlayerState extends State<_AnimationPlayer> {
-  late final Future<Uint8List> frames = animationPreview(widget.file);
+  late final Future<Object> _loaded = _prepare();
+
+  Future<Object> _prepare() async {
+    if (widget.sticker.format == StickerFormat.tgs) {
+      return LottieComposition.fromBytes(
+        await widget.sticker.file.readAsBytes(),
+        decoder: LottieComposition.decodeGZip,
+      );
+    }
+    return animationPreview(widget.sticker.file);
+  }
+
   @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: frames,
+  Widget build(BuildContext context) => FutureBuilder<Object>(
+    future: _loaded,
     builder: (_, snapshot) {
-      if (snapshot.hasError)
+      if (snapshot.hasError) {
         return Center(child: Text('无法播放动画 · ${snapshot.error}'));
-      if (!snapshot.hasData)
+      }
+      if (!snapshot.hasData) {
         return const Center(child: CircularProgressIndicator());
+      }
+      final data = snapshot.requireData;
+      if (data is LottieComposition) {
+        return Semantics(
+          label: '循环动画预览',
+          child: Lottie(composition: data, fit: BoxFit.contain),
+        );
+      }
       return Image.memory(
-        snapshot.requireData,
+        data as Uint8List,
         fit: BoxFit.contain,
         semanticLabel: '循环动画预览',
       );

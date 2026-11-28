@@ -7,5 +7,7 @@ environment:
 dependencies:
   tgpictoqq_core:
     path: ../../packages/core
+  tgpictoqq_exporter:
+    path: ../../packages/exporter
 dev_dependencies:
   test: ^1.32.0

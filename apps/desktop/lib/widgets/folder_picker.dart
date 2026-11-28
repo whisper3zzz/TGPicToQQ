@@ -4,9 +4,80 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 Future<void> openInExplorer(Directory directory) async {
-  await Process.start('explorer.exe', [
-    directory.path,
-  ], mode: ProcessStartMode.detached);
+  if (Platform.isWindows) {
+    await Process.start('explorer.exe', [
+      directory.path,
+    ], mode: ProcessStartMode.detached);
+  } else if (Platform.isMacOS) {
+    await Process.start('open', [
+      directory.path,
+    ], mode: ProcessStartMode.detached);
+  } else {
+    await Process.start('xdg-open', [
+      directory.path,
+    ], mode: ProcessStartMode.detached);
+  }
+}
+
+Future<void> openExternalUrl(Uri url) async {
+  if (Platform.isWindows) {
+    await Process.start('cmd', [
+      '/c',
+      'start',
+      '',
+      url.toString(),
+    ], mode: ProcessStartMode.detached);
+  } else if (Platform.isMacOS) {
+    await Process.start('open', [
+      url.toString(),
+    ], mode: ProcessStartMode.detached);
+  } else {
+    await Process.start('xdg-open', [
+      url.toString(),
+    ], mode: ProcessStartMode.detached);
+  }
+}
+
+Future<void> copyFileToClipboard(File file) async {
+  final target = file.absolute.path;
+  if (Platform.isWindows) {
+    final escaped = target.replaceAll("'", "''");
+    final script =
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        r"$files = New-Object System.Collections.Specialized.StringCollection; "
+        "[void]\$files.Add('$escaped'); "
+        "[System.Windows.Forms.Clipboard]::SetFileDropList(\$files)";
+    final result = await Process.run('powershell.exe', [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-STA',
+      '-WindowStyle',
+      'Hidden',
+      '-Command',
+      script,
+    ]);
+    if (result.exitCode != 0) {
+      throw const FormatException('无法写入系统剪贴板。');
+    }
+    return;
+  }
+  if (Platform.isMacOS) {
+    final escaped = target.replaceAll('"', r'\"');
+    final result = await Process.run('osascript', [
+      '-e',
+      'set the clipboard to (POSIX file "$escaped")',
+    ]);
+    if (result.exitCode != 0) throw const FormatException('无法写入系统剪贴板。');
+    return;
+  }
+  final result = await Process.run('sh', [
+    '-c',
+    'printf "file://%s\n" "\$1" | xclip -selection clipboard -t text/uri-list',
+    '_',
+    target,
+  ]);
+  if (result.exitCode != 0) throw const FormatException('无法写入系统剪贴板。');
 }
 
 Future<String?> pickFolder(
@@ -30,6 +101,7 @@ class _FolderPickerState extends State<_FolderPicker> {
   late final TextEditingController _path;
   Directory? _current;
   List<Directory> _folders = [];
+  List<String> _drives = [];
   String? _error;
   bool _loading = true;
   int _request = 0;
@@ -39,6 +111,17 @@ class _FolderPickerState extends State<_FolderPicker> {
     super.initState();
     _path = TextEditingController(text: widget.initialPath);
     _load(widget.initialPath, nearestParent: true);
+    if (Platform.isWindows) _loadDrives();
+  }
+
+  Future<void> _loadDrives() async {
+    const letters = 'CDEFGHIJKLMNOPQRSTUVWXYZAB';
+    final available = <String>[];
+    for (final code in letters.codeUnits) {
+      final root = '${String.fromCharCode(code)}:\\';
+      if (await Directory(root).exists()) available.add(root);
+    }
+    if (mounted) setState(() => _drives = available);
   }
 
   @override
@@ -77,11 +160,12 @@ class _FolderPickerState extends State<_FolderPicker> {
       });
       return true;
     } on FileSystemException {
-      if (mounted && request == _request)
+      if (mounted && request == _request) {
         setState(() {
           _loading = false;
           _error = '无法读取该目录，请检查路径或访问权限。';
         });
+      }
       return false;
     }
   }
@@ -99,10 +183,30 @@ class _FolderPickerState extends State<_FolderPicker> {
     return AlertDialog(
       title: Text(widget.title),
       content: SizedBox(
-        width: 500,
-        height: math.min(340, MediaQuery.sizeOf(context).height * .48),
+        width: 520,
+        height: math.min(370, MediaQuery.sizeOf(context).height * .52),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (_drives.length > 1) ...[
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final drive in _drives)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          label: Text(drive.substring(0, 2)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _loading ? null : () => _load(drive),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
             Row(
               children: [
                 IconButton(

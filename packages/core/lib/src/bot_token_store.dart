@@ -15,6 +15,13 @@ class TokenStoreException implements Exception {
   String toString() => '无法访问本机保存的 Bot Token。';
 }
 
+BotTokenStore createPlatformBotTokenStore() {
+  if (Platform.isWindows) return const WindowsBotTokenStore();
+  if (Platform.isMacOS) return const MacOsBotTokenStore();
+  if (Platform.isLinux) return const LinuxBotTokenStore();
+  return const WindowsBotTokenStore();
+}
+
 class WindowsBotTokenStore implements BotTokenStore {
   const WindowsBotTokenStore({Directory? directory}) : _directory = directory;
 
@@ -26,7 +33,8 @@ class WindowsBotTokenStore implements BotTokenStore {
         (_directory == null && (local == null || local.isEmpty))) {
       throw const TokenStoreException();
     }
-    final directory = _directory ??
+    final directory =
+        _directory ??
         Directory.fromUri(Directory(local!).uri.resolve('TGPicToQQ/'));
     return File.fromUri(directory.uri.resolve('bot-token.dpapi'));
   }
@@ -100,13 +108,143 @@ class WindowsBotTokenStore implements BotTokenStore {
   }
 }
 
+class MacOsBotTokenStore implements BotTokenStore {
+  const MacOsBotTokenStore();
+
+  static const _service = 'app.tgpictoqq';
+  static const _account = 'bot-token';
+
+  @override
+  Future<String?> read() async {
+    if (!Platform.isMacOS) return null;
+    try {
+      final result = await Process.run('security', [
+        'find-generic-password',
+        '-s',
+        _service,
+        '-a',
+        _account,
+        '-w',
+      ]);
+      if (result.exitCode == 44) return null;
+      if (result.exitCode != 0) throw const TokenStoreException();
+      final token = (result.stdout as String).trim();
+      return token.isEmpty ? null : token;
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+
+  @override
+  Future<void> save(String token) async {
+    final value = token.trim();
+    if (value.isEmpty || !Platform.isMacOS) throw const TokenStoreException();
+    try {
+      final escaped = value.replaceAll('"', r'\"');
+      final process = await Process.start('security', ['-i']);
+      process.stdin.writeln(
+        'add-generic-password -U -s $_service -a $_account -w "$escaped"',
+      );
+      await process.stdin.close();
+      if (await process.exitCode != 0) throw const TokenStoreException();
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+
+  @override
+  Future<void> forget() async {
+    if (!Platform.isMacOS) return;
+    try {
+      final result = await Process.run('security', [
+        'delete-generic-password',
+        '-s',
+        _service,
+        '-a',
+        _account,
+      ]);
+      if (result.exitCode != 0 && result.exitCode != 44) {
+        throw const TokenStoreException();
+      }
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+}
+
+class LinuxBotTokenStore implements BotTokenStore {
+  const LinuxBotTokenStore();
+
+  static const _service = 'app.tgpictoqq';
+  static const _account = 'bot-token';
+
+  @override
+  Future<String?> read() async {
+    if (!Platform.isLinux) return null;
+    try {
+      final result = await Process.run('secret-tool', [
+        'lookup',
+        'service',
+        _service,
+        'account',
+        _account,
+      ]);
+      if (result.exitCode == 1) return null;
+      if (result.exitCode != 0) throw const TokenStoreException();
+      final token = (result.stdout as String).trim();
+      return token.isEmpty ? null : token;
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+
+  @override
+  Future<void> save(String token) async {
+    final value = token.trim();
+    if (value.isEmpty || !Platform.isLinux) throw const TokenStoreException();
+    try {
+      final process = await Process.start('secret-tool', [
+        'store',
+        '--label=TGPicToQQ Bot Token',
+        'service',
+        _service,
+        'account',
+        _account,
+      ]);
+      process.stdin.write(value);
+      await process.stdin.close();
+      if (await process.exitCode != 0) throw const TokenStoreException();
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+
+  @override
+  Future<void> forget() async {
+    if (!Platform.isLinux) return;
+    try {
+      await Process.run('secret-tool', [
+        'clear',
+        'service',
+        _service,
+        'account',
+        _account,
+      ]);
+    } on ProcessException {
+      throw const TokenStoreException();
+    }
+  }
+}
+
 // The helper receives bytes through pipes. Its command line is independent of the token.
 Future<List<int>> _dpapi(List<int> input, {required bool protect}) async {
   final system = Platform.environment['SystemRoot'];
   if (system == null || system.isEmpty) throw const TokenStoreException();
-  final powershell = File.fromUri(Directory(system)
-      .uri
-      .resolve('System32/WindowsPowerShell/v1.0/powershell.exe'));
+  final powershell = File.fromUri(
+    Directory(
+      system,
+    ).uri.resolve('System32/WindowsPowerShell/v1.0/powershell.exe'),
+  );
   const script = r'''
 $ErrorActionPreference = 'Stop'
 try {
@@ -118,17 +256,19 @@ try {
   [Console]::OpenStandardOutput().Write($result, 0, $result.Length)
 } catch { exit 1 }
 ''';
-  final process = await Process.start(powershell.path, [
-    '-NoLogo',
-    '-NoProfile',
-    '-NonInteractive',
-    '-WindowStyle',
-    'Hidden',
-    '-Command',
-    script.replaceFirst('METHOD', protect ? 'Protect' : 'Unprotect'),
-  ], environment: const {
-    'TELEGRAM_BOT_TOKEN': ''
-  });
+  final process = await Process.start(
+    powershell.path,
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-Command',
+      script.replaceFirst('METHOD', protect ? 'Protect' : 'Unprotect'),
+    ],
+    environment: const {'TELEGRAM_BOT_TOKEN': ''},
+  );
   final timeout = Timer(const Duration(seconds: 15), () => process.kill());
   final output = <int>[];
   try {

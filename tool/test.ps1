@@ -33,15 +33,17 @@ if (-not $NoPub) {
     }
 }
 
+& (Join-Path $PSScriptRoot 'prepare-media.ps1') -Fetch
+
 Push-Location -LiteralPath $project
 try {
-    & $dart analyze packages/core apps/cli
+    & $dart analyze packages/core packages/exporter apps/cli
     if ($LASTEXITCODE -ne 0) { throw 'Dart static analysis failed.' }
 } finally {
     Pop-Location
 }
 
-foreach ($pkg in 'packages\core','apps\cli') {
+foreach ($pkg in 'packages\core','packages\exporter','apps\cli') {
     Push-Location -LiteralPath (Join-Path $project $pkg)
     try {
         & $dart test --reporter expanded
@@ -50,8 +52,6 @@ foreach ($pkg in 'packages\core','apps\cli') {
         Pop-Location
     }
 }
-
-& (Join-Path $PSScriptRoot 'prepare-media.ps1') -Fetch
 
 Push-Location -LiteralPath $desktop
 try {

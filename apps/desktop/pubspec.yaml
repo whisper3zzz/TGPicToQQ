@@ -1,7 +1,7 @@
 name: tgpictoqq_desktop
 description: Flutter desktop app for downloading complete Telegram sticker sets.
 publish_to: none
-version: 1.2.2+5
+version: 2.0.0+6
 resolution: workspace
 environment:
   sdk: ^3.13.0
@@ -13,8 +13,12 @@ dependencies:
   lottie: ^3.8.2
   tgpictoqq_core:
     path: ../../packages/core
+  tgpictoqq_exporter:
+    path: ../../packages/exporter
 dev_dependencies:
   flutter_test:
     sdk: flutter
 flutter:
   uses-material-design: true
+  assets:
+    - assets/tgpictoqq.png

@@ -89,7 +89,7 @@ Future<void> _downloadAndResume() async {
   final working = await Directory('.dart_tool').create(recursive: true);
   final output = await working.createTemp('sticker-test-');
   final origin = Uri.http('127.0.0.1:${server.port}', '');
-  final downloader = StickerDownloader(token, apiOrigin: origin);
+  final downloader = StickerDownloader(token, apiOrigin: origin, concurrency: 1);
   try {
     final first = await downloader.downloadSet('https://t.me/addstickers/Mixed',
         output: output);
@@ -144,7 +144,7 @@ Future<void> _downloadAndResume() async {
       onVectorChunk = null;
       releaseResponse.complete();
     }
-    final retry = StickerDownloader(token, apiOrigin: origin);
+    final retry = StickerDownloader(token, apiOrigin: origin, concurrency: 1);
     try {
       final resumed = await retry.downloadSet('Mixed', output: cancelOutput);
       check(

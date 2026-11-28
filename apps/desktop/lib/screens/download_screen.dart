@@ -4,19 +4,45 @@ import 'dart:ui' show AppExitResponse;
 import 'package:material_ui/material_ui.dart';
 import 'package:tgpictoqq_core/tgpictoqq_core.dart';
 
+import '../services/app_settings.dart';
+import '../services/sticker_pack.dart';
 import '../widgets/folder_picker.dart';
 import 'pack_screen.dart';
+
+typedef _LocalPackItem = ({
+  String name,
+  Directory directory,
+  int count,
+  int failures,
+});
 
 class DownloadScreen extends StatefulWidget {
   const DownloadScreen({
     super.key,
-    required this.createDownloader,
+    this.createDownloader,
+    this.createClient,
     this.tokenStore = const WindowsBotTokenStore(),
     this.environmentToken,
+    this.settings = const AppSettings(),
+    this.onSettingsChanged,
+    this.availableUpdate,
+    this.onDismissUpdate,
   });
-  final StickerDownloader Function(String) createDownloader;
+
+  final StickerDownloader Function(String)? createDownloader;
+  final StickerDownloader Function(
+    String token, {
+    String? proxyUrl,
+    int concurrency,
+  })?
+  createClient;
   final BotTokenStore tokenStore;
   final String? environmentToken;
+  final AppSettings settings;
+  final ValueChanged<AppSettings>? onSettingsChanged;
+  final ReleaseInfo? availableUpdate;
+  final VoidCallback? onDismissUpdate;
+
   @override
   State<DownloadScreen> createState() => _DownloadScreenState();
 }
@@ -26,11 +52,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
   final _pack = TextEditingController();
   final _token = TextEditingController();
   final _output = TextEditingController();
+  final _proxy = TextEditingController();
   late final _environmentToken =
       (widget.environmentToken ??
               Platform.environment['TELEGRAM_BOT_TOKEN'] ??
               '')
           .trim();
+
   String? _savedToken, _tokenIssue;
   bool _unreadableToken = false;
   Future<void>? _tokenTask;
@@ -53,20 +81,36 @@ class _DownloadScreenState extends State<DownloadScreen> {
   Directory? _saved;
   ({String name, Directory directory})? _retrySource;
   bool _stopping = false, _showToken = false, _error = false;
+  bool _testingConnection = false;
+  String? _connectionStatus;
+  bool _connectionOk = false;
+  bool _outputEdited = false;
+  bool _proxyEdited = false;
   int _done = 0;
   int? _total;
   String _status = '等待下载';
+  List<_LocalPackItem> _localPacks = const [];
+  bool _scanningPacks = false;
+  int _scanGeneration = 0;
+
   bool get _busy => _client != null;
+
+  static String _defaultOutputPath() {
+    final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    return home == null
+        ? Directory('downloads').absolute.path
+        : Directory.fromUri(
+            Directory(home).uri.resolve('Downloads/TGPicToQQ'),
+          ).path;
+  }
 
   @override
   void initState() {
     super.initState();
     _tokenTask = _restoreToken();
-    final home = Platform.environment['USERPROFILE'];
-    _output.text = home == null
-        ? Directory('downloads').absolute.path
-        : Directory.fromUri(Directory(home).uri.resolve('Downloads/TGPicToQQ'))
-              .path;
+    _output.text =
+        widget.settings.outputDirectory ?? _defaultOutputPath();
+    _proxy.text = widget.settings.proxyUrl;
     _lifecycle = AppLifecycleListener(
       onExitRequested: () async {
         _client?.cancel();
@@ -74,6 +118,36 @@ class _DownloadScreenState extends State<DownloadScreen> {
         await _tokenTask;
         return AppExitResponse.exit;
       },
+    );
+    _scanLocalPacks();
+  }
+
+  @override
+  void didUpdateWidget(covariant DownloadScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_outputEdited &&
+        widget.settings.outputDirectory != oldWidget.settings.outputDirectory &&
+        widget.settings.outputDirectory != null &&
+        widget.settings.outputDirectory != _output.text) {
+      _output.text = widget.settings.outputDirectory!;
+      _scanLocalPacks();
+    }
+    if (!_proxyEdited &&
+        widget.settings.proxyUrl != oldWidget.settings.proxyUrl &&
+        widget.settings.proxyUrl != _proxy.text) {
+      _proxy.text = widget.settings.proxyUrl;
+    }
+  }
+
+  StickerDownloader _buildClient(String token, {String? proxyUrl}) {
+    if (widget.createDownloader case final legacy?) {
+      return legacy(token);
+    }
+    final factory = widget.createClient ?? StickerDownloader.new;
+    return factory(
+      token,
+      proxyUrl: proxyUrl,
+      concurrency: widget.settings.concurrency,
     );
   }
 
@@ -116,7 +190,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _unreadableToken = false;
     } on Exception {
       if (mounted) {
-        _tokenIssue = token == null ? '清除本机记录失败，请重试。' : '保存失败，请重试。当前输入仍可用于下载。';
+        _tokenIssue = token == null
+            ? '清除本机记录失败，请重试。'
+            : '保存失败，请重试。当前输入仍可用于下载。';
       }
     } finally {
       if (mounted) setState(() => _tokenTask = null);
@@ -130,7 +206,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       return '点「保存更改」可替换记住的 Token。';
     }
     if (_environmentToken.isNotEmpty) return '留空时使用环境变量 TELEGRAM_BOT_TOKEN';
-    if (_savedToken != null) return '已保存在当前 Windows 账户，下次启动可直接使用。';
+    if (_savedToken != null) return '已保存在当前系统账户，下次启动可直接使用。';
     return '可在 Telegram 的 @BotFather 获取';
   }
 
@@ -141,21 +217,169 @@ class _DownloadScreenState extends State<DownloadScreen> {
     _pack.dispose();
     _token.dispose();
     _output.dispose();
+    _proxy.dispose();
     super.dispose();
+  }
+
+  List<String> _parseReferences(String raw) {
+    final parts = raw
+        .split(RegExp(r'\s+'))
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) {
+      parseStickerSetName('');
+    }
+    return [for (final part in parts) parseStickerSetName(part)];
   }
 
   String? _validatePack(String? value) {
     try {
-      parseStickerSetName(value ?? '');
+      _parseReferences(value ?? '');
       return null;
     } on FormatException {
       return '请输入贴纸包短名或有效的 Telegram 贴纸包链接';
     }
   }
 
+  String? _validateProxy(String? value) {
+    try {
+      normalizeProxyUrl(value);
+      return null;
+    } on FormatException catch (e) {
+      return e.message;
+    }
+  }
+
+  Future<void> _scanLocalPacks() async {
+    final generation = ++_scanGeneration;
+    final rootPath = _output.text.trim();
+    if (rootPath.isEmpty) {
+      if (mounted) setState(() => _localPacks = const []);
+      return;
+    }
+    if (mounted) setState(() => _scanningPacks = true);
+    final found = <_LocalPackItem>[];
+    try {
+      final root = Directory(rootPath);
+      if (await root.exists()) {
+        final children = await root
+            .list(followLinks: false)
+            .where((e) => e is Directory)
+            .cast<Directory>()
+            .toList();
+        children.sort(
+          (a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()),
+        );
+        for (final dir in children) {
+          if (generation != _scanGeneration) return;
+          final folderName = dir.uri.pathSegments
+              .where((s) => s.isNotEmpty)
+              .lastOrNull;
+          if (folderName == null ||
+              folderName.startsWith('.') ||
+              folderName.startsWith('QQ-')) {
+            continue;
+          }
+          try {
+            final pack = await loadPack(dir);
+            if (pack.name != null || pack.stickers.isNotEmpty) {
+              found.add((
+                name: pack.name ?? folderName,
+                directory: dir,
+                count: pack.stickers.length,
+                failures: pack.failures,
+              ));
+            }
+          } on FormatException {
+            // Skip malformed folders during passive scan.
+          } on FileSystemException {
+            // Skip unreadable folders.
+          }
+          if (found.length >= 24) break;
+        }
+      }
+    } on FileSystemException {
+      // Ignore invalid paths typed mid-edit.
+    } finally {
+      if (mounted && generation == _scanGeneration) {
+        setState(() {
+          _localPacks = found;
+          _scanningPacks = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _testConnection() async {
+    if (_busy || _testingConnection || _tokenTask != null) return;
+    final token = _effectiveToken;
+    if (token.isEmpty) {
+      setState(() {
+        _connectionOk = false;
+        _connectionStatus = '请先输入 Bot Token';
+      });
+      return;
+    }
+    String? proxyUrl;
+    try {
+      proxyUrl = normalizeProxyUrl(_proxy.text);
+    } on FormatException catch (e) {
+      setState(() {
+        _connectionOk = false;
+        _connectionStatus = e.message;
+      });
+      return;
+    }
+
+    setState(() {
+      _testingConnection = true;
+      _connectionStatus = '正在连接 Telegram…';
+      _connectionOk = false;
+    });
+    final client = _buildClient(token, proxyUrl: proxyUrl);
+    try {
+      final info = await client.verifyToken();
+      if (!mounted) return;
+      final label = info.username.isNotEmpty
+          ? '@${info.username}'
+          : info.firstName;
+      setState(() {
+        _connectionOk = true;
+        _connectionStatus = '连接正常：$label';
+      });
+    } on DownloadException catch (e) {
+      if (mounted) {
+        setState(() {
+          _connectionOk = false;
+          _connectionStatus = e.message;
+        });
+      }
+    } on Exception {
+      if (mounted) {
+        setState(() {
+          _connectionOk = false;
+          _connectionStatus = '连接失败，请检查代理或网络。';
+        });
+      }
+    } finally {
+      client.close();
+      if (mounted) setState(() => _testingConnection = false);
+    }
+  }
+
   void _start({bool failedOnly = false}) {
     if (_busy || _tokenTask != null || !_form.currentState!.validate()) return;
-    final client = widget.createDownloader(_effectiveToken);
+    final names = _parseReferences(_pack.text);
+    final proxyUrl = normalizeProxyUrl(_proxy.text);
+    final destination = Directory(_output.text.trim());
+    widget.onSettingsChanged?.call(
+      widget.settings.copyWith(
+        outputDirectory: destination.path,
+        proxyUrl: _proxy.text.trim(),
+      ),
+    );
+    final client = _buildClient(_effectiveToken, proxyUrl: proxyUrl);
     setState(() {
       _client = client;
       _saved = null;
@@ -164,59 +388,84 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _done = 0;
       _total = null;
       _lines.clear();
-      _status = failedOnly ? '正在读取本地失败记录…' : '正在读取贴纸包…';
+      _status = failedOnly
+          ? '正在读取本地失败记录…'
+          : (names.length > 1
+                ? '正在排队下载 ${names.length} 个贴纸包…'
+                : '正在读取贴纸包…');
     });
-    _job = _download(
-      client,
-      parseStickerSetName(_pack.text),
-      Directory(_output.text.trim()),
-      failedOnly,
-    );
+    _job = _download(client, names, destination, failedOnly);
   }
 
   Future<void> _download(
     StickerDownloader client,
-    String name,
+    List<String> names,
     Directory destination,
     bool failedOnly,
   ) async {
     try {
       final source = _retrySource;
-      final result = await client.downloadSet(
-        name,
-        output: destination,
-        failedOnly: failedOnly,
-        retryDirectory:
-            failedOnly &&
-                source != null &&
-                source.name == name &&
-                source.directory.parent.path == destination.absolute.path
-            ? source.directory
-            : null,
-        onProgress: (line) {
-          if (mounted) setState(() => _lines.add(line));
-        },
-        onCount: (done, total) {
-          if (mounted) {
-            setState(() {
-              _done = done;
-              _total = total;
-              if (!_stopping) {
-                _status = failedOnly ? '正在重试 $name 的失败项' : '正在下载 $name';
-              }
-            });
-          }
-        },
-      );
+      var totalDownloaded = 0;
+      var totalReused = 0;
+      var totalFailed = 0;
+      Directory? lastSaved;
+
+      for (var index = 0; index < names.length; index++) {
+        final name = names[index];
+        final multi = names.length > 1;
+        if (multi && mounted) {
+          setState(() {
+            _lines.add('--- 开始同步 ($index/${names.length} -> ${index + 1}/${names.length}) $name ---');
+          });
+        }
+        final result = await client.downloadSet(
+          name,
+          output: destination,
+          failedOnly: failedOnly,
+          retryDirectory:
+              failedOnly &&
+                  source != null &&
+                  source.name == name &&
+                  source.directory.parent.path == destination.absolute.path
+              ? source.directory
+              : null,
+          onProgress: (line) {
+            if (mounted) setState(() => _lines.add(line));
+          },
+          onCount: (done, total) {
+            if (mounted) {
+              setState(() {
+                _done = done;
+                _total = total;
+                if (!_stopping) {
+                  final prefix = multi ? '(${index + 1}/${names.length}) ' : '';
+                  _status = failedOnly
+                      ? '${prefix}正在重试 $name 的失败项'
+                      : '${prefix}正在下载 $name';
+                }
+              });
+            }
+          },
+        );
+        lastSaved = result.directory;
+        totalDownloaded += result.downloaded;
+        totalReused += result.reused;
+        totalFailed += result.failed;
+      }
+
       if (mounted) {
         setState(() {
-          _saved = result.directory;
-          _error = result.failed > 0;
-          _status =
-              failedOnly &&
-                  result.downloaded + result.reused + result.failed == 0
-              ? '没有需要重试的失败项。'
-              : '已下载 ${result.downloaded} 张，复用 ${result.reused} 张，失败 ${result.failed} 张。';
+          _saved = lastSaved;
+          _error = totalFailed > 0;
+          if (names.length > 1) {
+            _status =
+                '已完成 ${names.length} 个包：已下载 $totalDownloaded 张，复用 $totalReused 张，失败 $totalFailed 张。';
+          } else {
+            _status =
+                failedOnly && totalDownloaded + totalReused + totalFailed == 0
+                ? '没有需要重试的失败项。'
+                : '已下载 $totalDownloaded 张，复用 $totalReused 张，失败 $totalFailed 张。';
+          }
         });
       }
     } on DownloadCancelled {
@@ -234,6 +483,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           _client = null;
           _stopping = false;
         });
+        _scanLocalPacks();
       }
       _job = null;
     }
@@ -259,19 +509,40 @@ class _DownloadScreenState extends State<DownloadScreen> {
 
   Future<void> _browse() async {
     final path = await pickFolder(context, _output.text.trim());
-    if (mounted && path != null) _output.text = path;
+    if (mounted && path != null) {
+      _outputEdited = true;
+      _output.text = path;
+      widget.onSettingsChanged?.call(
+        widget.settings.copyWith(outputDirectory: path),
+      );
+      await _scanLocalPacks();
+    }
   }
 
   Future<void> _viewPack(Directory directory) async {
     final retry = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => PackScreen(directory: directory, allowRetry: !_busy),
+        builder: (_) => PackScreen(
+          directory: directory,
+          allowRetry: !_busy,
+          exportPreset: widget.settings.exportPreset,
+          whiteBackground: widget.settings.whiteBackground,
+          onExportPresetChanged: (preset) => widget.onSettingsChanged?.call(
+            widget.settings.copyWith(exportPreset: preset),
+          ),
+          onWhiteBackgroundChanged: (whiteBg) => widget.onSettingsChanged?.call(
+            widget.settings.copyWith(whiteBackground: whiteBg),
+          ),
+        ),
       ),
     );
     await _tokenTask;
-    if (!mounted || retry == null || _busy) return;
+    if (!mounted) return;
+    _scanLocalPacks();
+    if (retry == null || _busy) return;
     _pack.text = retry;
     _retrySource = (name: retry, directory: directory.absolute);
+    _outputEdited = true;
     _output.text = directory.absolute.parent.path;
     if (_effectiveToken.isEmpty) {
       setState(() => _status = '填入 Bot Token 后，点击「仅重试失败项」。');
@@ -293,6 +564,29 @@ class _DownloadScreenState extends State<DownloadScreen> {
     icon: const Icon(Icons.photo_library_outlined),
     label: const Text('打开本地贴纸包'),
   );
+
+  void _cycleThemeMode() {
+    final next = switch (widget.settings.themeMode) {
+      ThemeMode.system => ThemeMode.light,
+      ThemeMode.light => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.system,
+    };
+    widget.onSettingsChanged?.call(widget.settings.copyWith(themeMode: next));
+  }
+
+  Widget _themeToggleButton() {
+    final (icon, label) = switch (widget.settings.themeMode) {
+      ThemeMode.system => (Icons.brightness_auto_outlined, '主题：跟随系统'),
+      ThemeMode.light => (Icons.light_mode_outlined, '主题：浅色'),
+      ThemeMode.dark => (Icons.dark_mode_outlined, '主题：深色'),
+    };
+    return IconButton(
+      key: const Key('theme_toggle'),
+      tooltip: label,
+      onPressed: _cycleThemeMode,
+      icon: Icon(icon),
+    );
+  }
 
   Future<void> _openFolder() async {
     final folder = _saved;
@@ -320,20 +614,23 @@ class _DownloadScreenState extends State<DownloadScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (widget.availableUpdate case final release?) ...[
+                        _UpdateBanner(
+                          release: release,
+                          onDownload: () => openExternalUrl(release.url),
+                          onDismiss: widget.onDismissUpdate,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       Row(
                         children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.primary,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: const Padding(
-                              padding: EdgeInsets.all(12),
-                              child: Icon(
-                                Icons.layers_outlined,
-                                color: Colors.white,
-                                size: 28,
-                              ),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Image.asset(
+                              'assets/tgpictoqq.png',
+                              width: 52,
+                              height: 52,
+                              fit: BoxFit.cover,
                             ),
                           ),
                           const SizedBox(width: 15),
@@ -356,7 +653,11 @@ class _DownloadScreenState extends State<DownloadScreen> {
                               ],
                             ),
                           ),
-                          if (wide) _localPackButton(),
+                          _themeToggleButton(),
+                          if (wide) ...[
+                            const SizedBox(width: 8),
+                            _localPackButton(),
+                          ],
                         ],
                       ),
                       if (!wide) ...[
@@ -378,6 +679,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
                         const SizedBox(height: 16),
                         _progress(),
                       ],
+                      const SizedBox(height: 20),
+                      _localLibrary(),
                     ],
                   ),
                 ),
@@ -410,10 +713,12 @@ class _DownloadScreenState extends State<DownloadScreen> {
               key: const Key('pack'),
               controller: _pack,
               enabled: !_busy,
+              minLines: 1,
+              maxLines: 4,
               validator: _validatePack,
               decoration: const InputDecoration(
                 labelText: '贴纸包链接或短名',
-                hintText: 'https://t.me/addstickers/Animals',
+                hintText: 'https://t.me/addstickers/Animals（支持换行批量输入）',
                 prefixIcon: Icon(Icons.link),
               ),
               textInputAction: TextInputAction.next,
@@ -482,6 +787,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
               key: const Key('directory'),
               controller: _output,
               enabled: !_busy,
+              onChanged: (_) => _outputEdited = true,
               validator: (v) => (v ?? '').trim().isEmpty ? '请选择保存位置' : null,
               decoration: InputDecoration(
                 labelText: '保存位置',
@@ -493,7 +799,94 @@ class _DownloadScreenState extends State<DownloadScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(top: 8, bottom: 8),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              title: Text(
+                '网络代理与高级设置',
+                style: theme.textTheme.titleSmall,
+              ),
+              children: [
+                TextFormField(
+                  key: const Key('proxy'),
+                  controller: _proxy,
+                  enabled: !_busy,
+                  onChanged: (value) {
+                    _proxyEdited = true;
+                    widget.onSettingsChanged?.call(
+                      widget.settings.copyWith(proxyUrl: value.trim()),
+                    );
+                  },
+                  validator: _validateProxy,
+                  decoration: const InputDecoration(
+                    labelText: 'HTTP 代理（可选）',
+                    hintText: 'http://127.0.0.1:7890',
+                    prefixIcon: Icon(Icons.lan_outlined),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      key: const Key('test_connection'),
+                      onPressed: _busy || _testingConnection
+                          ? null
+                          : _testConnection,
+                      icon: _testingConnection
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.wifi_tethering_outlined, size: 18),
+                      label: const Text('测试连接'),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _connectionStatus ?? '可留空，默认跟随系统代理',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: _connectionStatus == null
+                              ? theme.colorScheme.onSurfaceVariant
+                              : _connectionOk
+                              ? theme.colorScheme.primary
+                              : theme.colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Text('并发下载数', style: theme.textTheme.bodyMedium),
+                    const SizedBox(width: 12),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final count in [1, 2, 4, 6])
+                          ChoiceChip(
+                            label: Text('$count'),
+                            selected: widget.settings.concurrency == count,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: _busy
+                                ? null
+                                : (_) => widget.onSettingsChanged?.call(
+                                    widget.settings.copyWith(
+                                      concurrency: count,
+                                    ),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: _stopping || _tokenTask != null
                   ? null
@@ -565,7 +958,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           Text('下载记录', style: theme.textTheme.titleSmall),
           const SizedBox(height: 8),
           SizedBox(
-            height: 135,
+            height: 170,
             child: _lines.isEmpty
                 ? Align(
                     alignment: Alignment.center,
@@ -606,18 +999,127 @@ class _DownloadScreenState extends State<DownloadScreen> {
       ),
     );
   }
+
+  Widget _localLibrary() {
+    final theme = Theme.of(context);
+    return _Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '本地贴纸包',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '刷新本地贴纸包',
+                onPressed: _scanningPacks ? null : _scanLocalPacks,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_scanningPacks && _localPacks.isEmpty)
+            Text(
+              '正在扫描本地贴纸包…',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            )
+          else if (_localPacks.isEmpty)
+            Text(
+              '当前保存目录下暂无已下载的贴纸包。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            )
+          else
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final pack in _localPacks)
+                  ActionChip(
+                    avatar: const Icon(Icons.folder_copy_outlined, size: 18),
+                    label: Text(
+                      pack.failures > 0
+                          ? '${pack.name}（${pack.count} 张 · ${pack.failures} 失败）'
+                          : '${pack.name}（${pack.count} 张）',
+                    ),
+                    onPressed: () => _viewPack(pack.directory),
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({
+    required this.release,
+    required this.onDownload,
+    this.onDismiss,
+  });
+
+  final ReleaseInfo release;
+  final VoidCallback onDownload;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.primaryContainer,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        child: Row(
+          children: [
+            Icon(
+              Icons.system_update_alt_rounded,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '发现新版本 ${release.tagName}，可前往 GitHub Releases 下载更新。',
+                style: TextStyle(color: theme.colorScheme.onPrimaryContainer),
+              ),
+            ),
+            TextButton(onPressed: onDownload, child: const Text('前往下载')),
+            if (onDismiss != null)
+              IconButton(
+                tooltip: '关闭提示',
+                onPressed: onDismiss,
+                icon: const Icon(Icons.close, size: 18),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _Panel extends StatelessWidget {
   const _Panel({required this.child});
   final Widget child;
   @override
-  Widget build(BuildContext context) => Material(
-    color: Colors.white,
-    shape: RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(18),
-      side: const BorderSide(color: Color(0xffdbe3e6)),
-    ),
-    child: Padding(padding: const EdgeInsets.all(24), child: child),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Padding(padding: const EdgeInsets.all(24), child: child),
+    );
+  }
 }

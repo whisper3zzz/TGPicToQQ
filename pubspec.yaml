@@ -1,9 +1,10 @@
 name: tgpictoqq_workspace
-description: Monorepo workspace for TGPicToQQ core, CLI, and Flutter desktop app.
+description: Monorepo workspace for TGPicToQQ core, exporter, CLI, and Flutter desktop app.
 publish_to: none
 environment:
   sdk: ^3.13.0
 workspace:
   - packages/core
+  - packages/exporter
   - apps/cli
   - apps/desktop

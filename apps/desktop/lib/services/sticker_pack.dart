@@ -2,82 +2,25 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:tgpictoqq_core/tgpictoqq_core.dart';
+import 'package:tgpictoqq_exporter/tgpictoqq_exporter.dart';
 
 import 'animation.dart';
 
-enum StickerFormat {
-  webp,
-  png,
-  tgs,
-  webm;
-
-  bool get isStatic => this == png || this == webp;
-}
-
-class PackSticker {
-  const PackSticker(this.file, this.format);
-
-  final File file;
-  final StickerFormat format;
-  String get name => file.uri.pathSegments.last;
-}
-
-final _formats = {
-  for (final format in StickerFormat.values) format.name: format,
-};
-
-typedef PackContents = ({
-  List<PackSticker> stickers,
-  String? name,
-  int failures,
-});
-
-Future<List<PackSticker>> readStickerPack(Directory directory) async =>
-    (await loadPack(directory)).stickers;
-
-Future<PackContents> loadPack(Directory directory) async {
-  final stickers = <PackSticker>[];
-  final manifest = await LocalPack.read(directory);
-  if (manifest != null) {
-    for (final entry in manifest.entries) {
-      final saved = entry.saved;
-      if (saved == null || entry.failed) continue;
-      final file = packFile(directory, saved.name);
-      if (await FileSystemEntity.type(file.path, followLinks: false) ==
-          FileSystemEntityType.file) {
-        stickers.add(PackSticker(file, _formats[saved.name.split('.').last]!));
-      }
-    }
-    return (
-      stickers: stickers,
-      name: manifest.name,
-      failures: manifest.entries.where((e) => e.failed).length,
-    );
-  }
-  await for (final item in directory.list(followLinks: false)) {
-    if (item is! File) continue;
-    final name = item.uri.pathSegments.last;
-    final dot = name.lastIndexOf('.');
-    if (dot <= 0) continue;
-    final format = _formats[name.substring(dot + 1).toLowerCase()];
-    if (format != null) stickers.add(PackSticker(item, format));
-  }
-  stickers.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-  return (stickers: stickers, name: null, failures: 0);
-}
-
-typedef PngExport = ({
-  Directory? directory,
-  int exported,
-  List<String> failures,
-});
-typedef StickerExport = ({
-  Directory? directory,
-  int png,
-  int gif,
-  List<String> failures,
-});
+export 'package:tgpictoqq_exporter/tgpictoqq_exporter.dart'
+    show
+        ExportCancelToken,
+        ExportCancelled,
+        ExportOptions,
+        ExportPreset,
+        PackContents,
+        PackSticker,
+        PngExport,
+        StickerExport,
+        StickerFormat,
+        cacheDirectory,
+        fileCacheKey,
+        loadPack,
+        readStickerPack;
 
 Future<Uint8List> _encodePng(File source) async {
   final codec = await ui.instantiateImageCodec(await source.readAsBytes());
@@ -95,6 +38,33 @@ Future<Uint8List> _encodePng(File source) async {
     }
   } finally {
     codec.dispose();
+  }
+}
+
+Future<File> prepareClipboardStickerFile(
+  PackSticker sticker, {
+  ExportOptions options = const ExportOptions.original(),
+}) async {
+  final dir = await cacheDirectory('clipboard');
+  final ext = sticker.format.isStatic ? 'png' : 'gif';
+  final key = fileCacheKey(
+    sticker.file,
+    '${options.maxSide}_${options.maxFps}_${options.maxGifBytes}_${options.whiteBackground}',
+  );
+  final target = File.fromUri(dir.uri.resolve('$key.$ext'));
+  if (await target.exists() && await target.length() > 0) return target;
+  final pending = File('${target.path}.part');
+  try {
+    if (sticker.format.isStatic) {
+      await pending.writeAsBytes(await _encodePng(sticker.file), flush: true);
+    } else {
+      await writeAnimatedGif(sticker.file, pending, options: options);
+    }
+    if (await target.exists()) await target.delete();
+    await pending.rename(target.path);
+    return target;
+  } finally {
+    if (await pending.exists()) await pending.delete();
   }
 }
 
@@ -119,59 +89,23 @@ Future<PngExport> exportPng(
 Future<StickerExport> exportStickers(
   Directory pack,
   Iterable<PackSticker> selection, {
+  ExportOptions options = const ExportOptions.original(),
+  ExportCancelToken? cancelToken,
   void Function(int completed, int total)? onProgress,
-}) async {
-  final images = selection.toList();
-  final failures = <String>[];
-  if (images.isEmpty)
-    return (directory: null, png: 0, gif: 0, failures: failures);
-  final directory = await pack.createTemp(
-    images.every((item) => item.format.isStatic) ? 'QQ-PNG-' : 'QQ-Stickers-',
-  );
-  final partial = File.fromUri(directory.uri.resolve('.export.part'));
-  final names = <String>{};
-  var png = 0, gif = 0;
-  try {
-    for (final (index, sticker) in images.indexed) {
-      try {
-        final isStatic = sticker.format.isStatic;
-        if (isStatic) {
-          await partial.writeAsBytes(
-            await _encodePng(sticker.file),
-            flush: true,
-          );
-        } else {
-          await writeAnimatedGif(sticker.file, partial);
-        }
-        final stem = sticker.name.substring(0, sticker.name.lastIndexOf('.'));
-        final ext = isStatic ? 'png' : 'gif';
-        var name = '$stem.$ext';
-        for (var copy = 2; !names.add(name.toLowerCase()); copy++) {
-          name = '$stem ($copy).$ext';
-        }
-        await partial.rename('${directory.path}${Platform.pathSeparator}$name');
-        if (isStatic) {
-          png++;
-        } else {
-          gif++;
-        }
-      } on FileSystemException catch (e) {
-        failures.add('${sticker.name} · ${e.osError?.message ?? e.message}');
-      } on FormatException catch (e) {
-        failures.add('${sticker.name} · ${e.message}');
-      } on Exception {
-        failures.add('${sticker.name} · 无法解码该图片');
-      }
-      onProgress?.call(index + 1, images.length);
-    }
-  } finally {
-    if (await partial.exists()) await partial.delete();
-    if (png + gif == 0) await directory.delete();
-  }
-  return (
-    directory: png + gif == 0 ? null : directory,
-    png: png,
-    gif: gif,
-    failures: failures,
-  );
-}
+}) => exportStickerBatch(
+  pack,
+  selection,
+  options: options,
+  cancelToken: cancelToken,
+  onProgress: onProgress,
+  staticConverter: (sticker, destination, _, token) async {
+    token?.throwIfCancelled();
+    await destination.writeAsBytes(await _encodePng(sticker.file), flush: true);
+  },
+  animationConverter: (sticker, destination, opts, token) => writeAnimatedGif(
+    sticker.file,
+    destination,
+    options: opts,
+    cancelToken: token,
+  ),
+);

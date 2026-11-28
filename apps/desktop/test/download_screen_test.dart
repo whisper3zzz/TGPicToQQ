@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tgpictoqq_core/tgpictoqq_core.dart';
 import 'package:tgpictoqq_desktop/app.dart';
+import 'package:tgpictoqq_desktop/services/app_settings.dart';
 
 import 'support/memory_bot_token_store.dart';
 import 'support/wait_for_widget.dart';
@@ -327,4 +328,96 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'supports proxy validation, multi-pack queue, theme toggle and update banner',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final settingsStore = MemoryAppSettingsStore();
+      final requestedPacks = <String>[];
+      await tester.pumpWidget(
+        StickerApp(
+          tokenStore: MemoryBotTokenStore(),
+          settingsStore: settingsStore,
+          environmentToken: '123:fixture',
+          checkForUpdates: (_) async => (
+            version: '9.9.9',
+            tagName: 'v9.9.9',
+            url: Uri.https('github.com', '/whisper3zzz/TGPicToQQ/releases'),
+          ),
+          createClient: (token, {proxyUrl, concurrency = 4}) {
+            final job = _Download(token);
+            job.finished.complete((
+              directory: Directory('fixture'),
+              downloaded: 1,
+              reused: 0,
+              failed: 0,
+            ));
+            return _TrackingDownload(job, requestedPacks);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('发现新版本 v9.9.9'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭提示'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('发现新版本 v9.9.9'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('theme_toggle')));
+      await tester.pumpAndSettle();
+      expect(settingsStore.current.themeMode, ThemeMode.light);
+
+      await tester.tap(find.text('网络代理与高级设置'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('proxy')),
+        'socks5://127.0.0.1:1080',
+      );
+      await tester.tap(find.byKey(const Key('test_connection')));
+      await tester.pump();
+      expect(find.textContaining('暂仅支持 HTTP/HTTPS 代理'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('proxy')),
+        'http://127.0.0.1:7890',
+      );
+      await tester.pump();
+
+      await tester.enterText(
+        find.byKey(const Key('pack')),
+        'PackOne\nhttps://t.me/addstickers/PackTwo',
+      );
+      await tester.tap(find.text('下载整包'));
+      await tester.pumpAndSettle();
+      expect(requestedPacks, ['PackOne', 'PackTwo']);
+      expect(find.textContaining('已完成 2 个包'), findsOneWidget);
+    },
+  );
+}
+
+class _TrackingDownload extends StickerDownloader {
+  _TrackingDownload(this.inner, this.requestedPacks) : super('123:fixture');
+  final _Download inner;
+  final List<String> requestedPacks;
+
+  @override
+  Future<DownloadSummary> downloadSet(
+    String reference, {
+    required Directory output,
+    bool failedOnly = false,
+    Directory? retryDirectory,
+    void Function(String)? onProgress,
+    void Function(int, int)? onCount,
+  }) {
+    requestedPacks.add(reference);
+    return inner.downloadSet(
+      reference,
+      output: output,
+      failedOnly: failedOnly,
+      retryDirectory: retryDirectory,
+      onProgress: onProgress,
+      onCount: onCount,
+    );
+  }
 }

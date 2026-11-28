@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tgpictoqq_core/tgpictoqq_core.dart';
 import 'package:tgpictoqq_desktop/screens/pack_screen.dart';
@@ -166,6 +167,106 @@ void main() {
       await tester.pump();
       await waitForWidget(tester, find.text('已导出 1 张 PNG、1 张 GIF'));
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders Lottie TGS preview and exports with QQ preset and white background',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(home: PackScreen(directory: pack)));
+      await waitForWidget(tester, find.text('全部 3'));
+      await tester.tap(find.byTooltip('播放动画 motion.tgs'));
+      await tester.pump();
+      await waitForWidget(tester, find.byType(Lottie));
+      await tester.tap(find.text('关闭'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(Lottie), findsNothing);
+
+      await tester.tap(find.text('QQ 高清'));
+      await tester.pump();
+      await tester.tap(find.text('白底'));
+      await tester.pump();
+      await tester.tap(find.text('motion.tgs'));
+      await tester.pump();
+      await tester.tap(find.text('导出 GIF'));
+      await tester.pump();
+      await waitForWidget(tester, find.text('已导出 1 张 GIF'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'supports QQ presets, white background matte, and export cancellation',
+    () async {
+      final items = (await readStickerPack(pack))
+          .where((s) => !s.format.isStatic)
+          .toList();
+      final result = await exportStickers(
+        pack,
+        items,
+        options: ExportOptions.fromPreset(
+          ExportPreset.qqStandard,
+          whiteBackground: true,
+        ),
+      );
+      expect(result.gif, 2);
+      expect(result.failures, isEmpty);
+      for (final file in await result.directory!
+          .list()
+          .where((e) => e is File)
+          .cast<File>()
+          .toList()) {
+        final codec = await ui.instantiateImageCodec(await file.readAsBytes());
+        try {
+          final frame = await codec.getNextFrame();
+          try {
+            final rgba = (await frame.image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            expect(
+              rgba.getUint8(3),
+              255,
+              reason: 'Opaque white background lost for ${file.path}',
+            );
+            expect(
+              rgba.getUint8(0),
+              greaterThanOrEqualTo(240),
+              reason: 'Background not white (R) for ${file.path}',
+            );
+            expect(
+              rgba.getUint8(1),
+              greaterThanOrEqualTo(240),
+              reason: 'Background not white (G) for ${file.path}',
+            );
+            expect(
+              rgba.getUint8(2),
+              greaterThanOrEqualTo(240),
+              reason: 'Background not white (B) for ${file.path}',
+            );
+          } finally {
+            frame.image.dispose();
+          }
+        } finally {
+          codec.dispose();
+        }
+      }
+
+      final token = ExportCancelToken()..cancel();
+      final cancelled = await exportStickers(
+        pack,
+        items,
+        options: ExportOptions.fromPreset(
+          ExportPreset.qqStandard,
+          whiteBackground: true,
+        ),
+        cancelToken: token,
+      );
+      expect(cancelled.cancelled, isTrue);
+      expect(cancelled.directory, isNull);
     },
   );
 }
