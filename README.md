@@ -1,3 +1,5 @@
+<img src="assets/tgpictoqq.png" width="72" height="72" alt="">
+
 # TGPicToQQ
 
 Windows 上的 Telegram 贴纸包下载器。输入贴纸包链接或短名，即可下载整包原件，在 Flutter 桌面端预览，并把静态贴纸导出为 PNG、动画导出为循环 GIF。
