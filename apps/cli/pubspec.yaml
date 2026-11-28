@@ -1,0 +1,11 @@
+name: tgpictoqq_cli
+description: Command-line interface for downloading Telegram sticker sets.
+publish_to: none
+resolution: workspace
+environment:
+  sdk: ^3.13.0
+dependencies:
+  tgpictoqq_core:
+    path: ../../packages/core
+dev_dependencies:
+  test: ^1.32.0

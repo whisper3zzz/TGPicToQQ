@@ -30,29 +30,33 @@ jobs:
           channel: stable
           cache: true
 
-      - run: dart pub get --enforce-lockfile
+      - run: flutter pub get --enforce-lockfile
+        working-directory: apps/desktop
+      - run: dart analyze packages/core apps/cli
       - run: dart test --reporter expanded
+        working-directory: packages/core
+      - run: dart test --reporter expanded
+        working-directory: apps/cli
       - name: Prepare FFmpeg for animation tests
         run: .\tool\prepare-media.ps1 -Fetch
-      - run: flutter pub get --enforce-lockfile
-        working-directory: windows_gui
+      - run: flutter analyze --no-pub
+        working-directory: apps/desktop
       - run: flutter test --no-pub --reporter expanded
-        working-directory: windows_gui
+        working-directory: apps/desktop
 
       - name: Package tagged Windows release
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $version = Select-String -LiteralPath windows_gui/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$'
+          $version = Select-String -LiteralPath apps/desktop/pubspec.yaml -Pattern '^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$'
           if (-not $version -or $env:RELEASE_TAG -cne ('v' + $version.Matches[0].Groups[1].Value)) {
-            throw 'The release tag must match the version in windows_gui/pubspec.yaml.'
+            throw 'The release tag must match the version in apps/desktop/pubspec.yaml.'
           }
           flutter precache --windows
           if ($LASTEXITCODE -ne 0) { throw 'Flutter Windows engine download failed.' }
-          .\windows_gui\tool\build.ps1 -FlutterSdk $env:FLUTTER_ROOT -Zip
-          dart compile exe bin/tgpictoqq.dart -o build/TGPicToQQ.exe
-          if ($LASTEXITCODE -ne 0) { throw 'CLI compilation failed.' }
+          .\tool\build-desktop.ps1 -FlutterSdk $env:FLUTTER_ROOT -Zip
+          .\tool\build-cli.ps1 -FlutterSdk $env:FLUTTER_ROOT
           $lines = foreach ($name in 'TGPicToQQ-Windows-x64.zip','TGPicToQQ.exe') {
             $hash = (Get-FileHash -LiteralPath (Join-Path build $name) -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"

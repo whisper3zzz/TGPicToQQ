@@ -1,9 +1,9 @@
-name: tgpictoqq
-description: Download the original stickers from a Telegram sticker set.
+name: tgpictoqq_workspace
+description: Monorepo workspace for TGPicToQQ core, CLI, and Flutter desktop app.
 publish_to: none
 environment:
-  sdk: '>=3.3.0 <4.0.0'
-dependencies:
-  crypto: ^3.0.6
-dev_dependencies:
-  test: ^1.33.0
+  sdk: ^3.13.0
+workspace:
+  - packages/core
+  - apps/cli
+  - apps/desktop

@@ -1,0 +1,11 @@
+name: tgpictoqq_core
+description: Core Telegram sticker set downloader, manifest sync, and Windows DPAPI token store.
+publish_to: none
+version: 1.0.0
+resolution: workspace
+environment:
+  sdk: ^3.13.0
+dependencies:
+  crypto: ^3.0.6
+dev_dependencies:
+  test: ^1.32.0

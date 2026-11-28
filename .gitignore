@@ -5,6 +5,7 @@ downloads/
 .flutter-plugins-dependencies
 .idea/
 .vs/
+.vscode/
 
 # Local credentials and downloaded packs
 .env

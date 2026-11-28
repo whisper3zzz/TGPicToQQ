@@ -4,6 +4,15 @@ Windows 上的 Telegram 贴纸包下载器。输入贴纸包链接或短名，�
 
 [下载 Windows x64 桌面便携包](https://github.com/whisper3zzz/TGPicToQQ/releases/latest/download/TGPicToQQ-Windows-x64.zip) · [下载命令行版](https://github.com/whisper3zzz/TGPicToQQ/releases/latest/download/TGPicToQQ.exe) · [版本与校验值](https://github.com/whisper3zzz/TGPicToQQ/releases)
 
+## 项目结构
+
+仓库采用 Dart Pub Workspace Monorepo 结构：
+
+- `packages/core`（`tgpictoqq_core`）：纯 Dart 核心库，负责贴纸包解析、Telegram 下载与校验、本地清单同步以及 Windows DPAPI Token 存储。
+- `apps/cli`（`tgpictoqq_cli`）：命令行入口与集成测试。
+- `apps/desktop`（`tgpictoqq_desktop`）：基于 Flutter Material 的 Windows 桌面端（含界面、PNG/GIF 导出及 `windows/` 宿主 Runner）。
+- `tool/`：媒体准备、全量测试与跨端打包脚本。
+
 ## Windows 图形界面（Flutter）
 
 完整解压桌面便携包，双击其中的 `TGPicToQQ-GUI.exe`。粘贴贴纸包链接或短名，输入自己的 Telegram Bot Token，再点「下载整包」。首次使用可向 Telegram 的 [@BotFather](https://t.me/BotFather) 获取 Token。
@@ -54,30 +63,25 @@ Windows 上的 Telegram 贴纸包下载器。输入贴纸包链接或短名，�
 
 ## 开发与测试
 
-CI 使用 Flutter 3.50.1 自带的 Dart。在 Windows 上将 Flutter SDK 的 `bin` 加入当前 PowerShell 会话的 `PATH`，然后从仓库根目录运行以下命令。使用项目内 SDK 时可执行 `$env:Path = "$PWD\.tools\flutter\bin;$env:Path"`。[Flutter SDK 归档](https://docs.flutter.dev/install/archive)
+CI 使用 Flutter 3.50.1 自带的 Dart。在 Windows 上将 Flutter SDK 的 `bin` 加入当前 PowerShell 会话的 `PATH`，然后从仓库根目录运行测试脚本（使用项目内 SDK 时可执行 `$env:Path = "$PWD\.tools\flutter\bin;$env:Path"`）。[Flutter SDK 归档](https://docs.flutter.dev/install/archive)
 
 ```powershell
-$env:PUB_CACHE = Join-Path $PWD '.dart_tool\pub-cache'
-dart pub get --enforce-lockfile
-dart test
-.\tool\prepare-media.ps1 -Fetch
-Push-Location windows_gui
-flutter pub get --enforce-lockfile
-flutter test --no-pub
-Pop-Location
+.\tool\test.ps1
 ```
+
+测试脚本会自动校验 `pubspec.lock`、拉取 FFmpeg 媒体运行时，并依次运行 `dart analyze`、核心库与命令行 `dart test`、桌面端 `flutter analyze` 与 `flutter test`。
 
 下载测试使用回环 HTTP 服务和虚构 Token。桌面测试覆盖下载表单、停止和重试、本机凭据、离线预览、选中导出和整包导出，以及实际 PNG 和 GIF 的像素、透明度与动画帧。
 
 ## 构建与发布
 
-从仓库根目录构建 Windows x64 桌面便携包和命令行程序。桌面脚本优先使用项目内的 SDK，可用 `-FlutterSdk` 或 `-LlvmMingw` 指定已有工具链。首次构建会把缺少的 FFmpeg 和 LLVM-MinGW 下载并校验到 `.tools` 目录。
+从仓库根目录构建 Windows x64 桌面便携包和命令行程序。构建脚本优先使用项目内的 SDK，可用 `-FlutterSdk` 或 `-LlvmMingw` 指定已有工具链。首次构建会把缺少的 FFmpeg 和 LLVM-MinGW 下载并校验到 `.tools` 目录。
 
 ```powershell
-.\windows_gui\tool\build.ps1 -Zip
-dart compile exe bin/tgpictoqq.dart -o build/TGPicToQQ.exe
+.\tool\build-desktop.ps1 -Zip
+.\tool\build-cli.ps1
 ```
 
 本地桌面程序位于 `build/desktop-<版本>/TGPicToQQ-GUI.exe`。便携包和命令行程序位于 `build/`。
 
-推送到 `main` 或提交 PR 会触发 Windows 测试。发布时，先更新 `windows_gui/pubspec.yaml` 的版本并提交，再推送对应的 `v主版本.次版本.修订号` 标签。标签上的测试通过后，GitHub Actions 会构建并发布桌面 ZIP、命令行 EXE 和 `SHA256SUMS.txt`。[工作流](.github/workflows/windows.yml)
+推送到 `main` 或提交 PR 会触发 Windows 测试。发布时，先更新 `apps/desktop/pubspec.yaml` 的版本并提交，再推送对应的 `v主版本.次版本.修订号` 标签。标签上的测试通过后，GitHub Actions 会构建并发布桌面 ZIP、命令行 EXE 和 `SHA256SUMS.txt`。[工作流](.github/workflows/windows.yml)
