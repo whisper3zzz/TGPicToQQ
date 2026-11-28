@@ -20,6 +20,7 @@ const _usage = '''
       --export-only <目录> 离线导出本地贴纸包目录（无需 Bot Token）
       --preset <预设>      导出预设：qq（默认）、hd、original
       --white-bg           GIF 启用白色背景（替代透明背景）
+      --ffmpeg <路径>      指定 ffmpeg 可执行文件（也可设置 FFMPEG_PATH 环境变量）
       --save-token         保存或更换当前账户的 Token
       --forget-token       清除本机保存的 Token
 
@@ -53,6 +54,7 @@ Future<void> main(List<String> arguments) async {
     String? exportOnlyDir;
     var preset = ExportPreset.qqStandard;
     var whiteBackground = false;
+    String? ffmpegPath;
 
     String nextValue(int index, String flag) {
       if (index >= arguments.length || arguments[index].trim().isEmpty) {
@@ -84,6 +86,8 @@ Future<void> main(List<String> arguments) async {
         preset = ExportPreset.fromCliKey(nextValue(++i, argument));
       } else if (argument == '--white-bg') {
         whiteBackground = true;
+      } else if (argument == '--ffmpeg') {
+        ffmpegPath = nextValue(++i, argument);
       } else if (argument.startsWith('-')) {
         throw FormatException('未知参数：$argument，使用 --help 查看用法。');
       } else {
@@ -94,6 +98,7 @@ Future<void> main(List<String> arguments) async {
     final exportOptions = ExportOptions.fromPreset(
       preset,
       whiteBackground: whiteBackground,
+      ffmpegPath: ffmpegPath,
     );
 
     if (exportOnlyDir != null) {
@@ -155,6 +160,9 @@ Future<void> main(List<String> arguments) async {
   } on DownloadException catch (error) {
     stderr.writeln(error.message);
     exitCode = 1;
+  } on FfmpegNotFoundException catch (error) {
+    stderr.writeln(error.message);
+    exitCode = 1;
   } on TokenStoreException catch (error) {
     stderr.writeln(error);
     exitCode = 1;
@@ -171,6 +179,9 @@ Future<int> _exportPack(Directory directory, ExportOptions options) async {
   if (stickers.isEmpty) {
     stdout.writeln('目录中没有可导出的贴纸：${directory.path}');
     return 0;
+  }
+  if (stickers.any((s) => s.format != StickerFormat.tgs)) {
+    await findFfmpeg(customPath: options.ffmpegPath);
   }
   final result = await exportStickerBatch(
     directory,

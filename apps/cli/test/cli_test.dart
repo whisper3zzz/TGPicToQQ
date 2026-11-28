@@ -47,7 +47,8 @@ void main() {
         help.stdout,
         allOf(contains('--output'), contains('--save-token'),
             contains('--forget-token'), contains('--proxy'),
-            contains('--export-only'), contains('--preset')));
+            contains('--export-only'), contains('--preset'),
+            contains('--ffmpeg')));
   });
   test('invalid flags produce usage errors', () async {
     final invalid = await runCli(['--output']);
@@ -84,6 +85,15 @@ void main() {
         .where((e) => e is File && (e.path.endsWith('.png') || e.path.endsWith('.gif')))
         .length;
     expect(exportedFiles, 2);
+
+    final missingFfmpeg = await runCli([
+      '--export-only',
+      pack.path,
+      '--ffmpeg',
+      '${pack.path}${Platform.pathSeparator}no-such-ffmpeg.exe',
+    ]);
+    expect(missingFfmpeg.exitCode, 1);
+    expect(missingFfmpeg.stderr.toString(), contains('指定的 FFmpeg 不存在'));
   });
   test('noninteractive downloads require credentials', () async {
     final noToken = await runCli(['Mixed']);

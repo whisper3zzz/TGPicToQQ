@@ -86,4 +86,13 @@ void main() {
     expect(cancelled.cancelled, isTrue);
     expect(cancelled.directory, isNull);
   });
+
+  test('findFfmpeg honors customPath and throws FfmpegNotFoundException when missing', () async {
+    final resolved = await findFfmpeg();
+    expect(await findFfmpeg(customPath: resolved), resolved);
+    await expectLater(
+      findFfmpeg(customPath: '${pack.path}${Platform.pathSeparator}missing-ffmpeg.exe'),
+      throwsA(isA<FfmpegNotFoundException>()),
+    );
+  });
 }

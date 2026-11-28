@@ -4,7 +4,7 @@ import 'package:tgpictoqq_core/tgpictoqq_core.dart';
 import 'app.dart';
 import 'services/app_settings.dart';
 
-const appVersion = '2.0.0';
+const appVersion = '2.0.1';
 
 void main() => runApp(
   StickerApp(

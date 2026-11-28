@@ -24,12 +24,62 @@ String fileCacheKey(File source, [String suffix = '']) {
   return hash.toRadixString(16);
 }
 
-Future<String> findFfmpeg() async {
+File? _localCacheFfmpeg(String binary) {
+  if (Platform.isWindows) {
+    final local = Platform.environment['LOCALAPPDATA'];
+    if (local != null && local.isNotEmpty) {
+      return File.fromUri(
+        Directory(local).uri.resolve('TGPicToQQ/media/$binary'),
+      );
+    }
+    return null;
+  }
+  if (Platform.isMacOS) {
+    final home = Platform.environment['HOME'];
+    if (home != null && home.isNotEmpty) {
+      return File.fromUri(
+        Directory(
+          home,
+        ).uri.resolve('Library/Application Support/TGPicToQQ/media/$binary'),
+      );
+    }
+    return null;
+  }
+  final xdg = Platform.environment['XDG_DATA_HOME'];
+  final home = Platform.environment['HOME'];
+  if (xdg != null && xdg.isNotEmpty) {
+    return File.fromUri(Directory(xdg).uri.resolve('tgpictoqq/media/$binary'));
+  }
+  if (home != null && home.isNotEmpty) {
+    return File.fromUri(
+      Directory(home).uri.resolve('.local/share/tgpictoqq/media/$binary'),
+    );
+  }
+  return null;
+}
+
+Future<String> findFfmpeg({String? customPath}) async {
+  final custom = customPath?.trim() ?? '';
+  if (custom.isNotEmpty) {
+    if (await File(custom).exists()) return custom;
+    throw FfmpegNotFoundException('指定的 FFmpeg 不存在：$custom');
+  }
+
+  final envPath = Platform.environment['FFMPEG_PATH']?.trim() ?? '';
+  if (envPath.isNotEmpty) {
+    if (await File(envPath).exists()) return envPath;
+    throw FfmpegNotFoundException('环境变量 FFMPEG_PATH 指向的文件不存在：$envPath');
+  }
+
   final binary = Platform.isWindows ? 'ffmpeg.exe' : 'ffmpeg';
   final bundled = File.fromUri(
     File(Platform.resolvedExecutable).uri.resolve('media/$binary'),
   );
   if (await bundled.exists()) return bundled.path;
+
+  final cached = _localCacheFfmpeg(binary);
+  if (cached != null && await cached.exists()) return cached.path;
+
   for (var dir = Directory.current.absolute; ;) {
     final local = File.fromUri(
       dir.uri.resolve('.tools/ffmpeg-9.1-essentials_build/bin/$binary'),
@@ -45,7 +95,13 @@ Future<String> findFfmpeg() async {
     final candidate = File.fromUri(Directory(entry.trim()).uri.resolve(binary));
     if (await candidate.exists()) return candidate.path;
   }
-  throw const FormatException('找不到动画转换器，请完整解压便携包或运行项目的 prepare-media.ps1。');
+  throw const FfmpegNotFoundException(
+    '找不到 FFmpeg 转换器，无法转换图片或动画。\n'
+    '请任选以下方式配置后重试：\n'
+    '  1. 安装 FFmpeg 并加入 PATH（Windows 可运行：winget install Gyan.FFmpeg 或 scoop install ffmpeg）\n'
+    '  2. 使用 --ffmpeg <ffmpeg.exe路径> 或设置环境变量 FFMPEG_PATH\n'
+    '  3. 完整配置说明见 README：https://github.com/whisper3zzz/TGPicToQQ#readme',
+  );
 }
 
 String buildGifFilterGraph(String prefixFilters, {required bool whiteBackground}) {
@@ -177,7 +233,7 @@ Future<void> convertWebmToGif(
   ExportOptions options = const ExportOptions.original(),
   ExportCancelToken? cancelToken,
 }) async {
-  final executable = await findFfmpeg();
+  final executable = await findFfmpeg(customPath: options.ffmpegPath);
   await runGifWithSizeBudget(
     destination: destination,
     options: options,
@@ -220,10 +276,11 @@ Future<void> convertWebmToGif(
 Future<void> convertStaticToPngWithFfmpeg(
   File source,
   File destination, {
+  String? ffmpegPath,
   ExportCancelToken? cancelToken,
 }) async {
   cancelToken?.throwIfCancelled();
-  final executable = await findFfmpeg();
+  final executable = await findFfmpeg(customPath: ffmpegPath);
   final process = await Process.start(executable, [
     '-nostdin',
     '-hide_banner',

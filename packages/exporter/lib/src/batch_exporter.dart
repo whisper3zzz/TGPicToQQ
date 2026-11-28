@@ -39,8 +39,12 @@ Future<StickerExport> exportStickerBatch(
   );
   final convertStatic =
       staticConverter ??
-      (sticker, destination, _, token) =>
-          convertStaticToPngWithFfmpeg(sticker.file, destination, cancelToken: token);
+      (sticker, destination, opts, token) => convertStaticToPngWithFfmpeg(
+        sticker.file,
+        destination,
+        ffmpegPath: opts.ffmpegPath,
+        cancelToken: token,
+      );
   final convertAnimation =
       animationConverter ??
       (sticker, destination, opts, token) =>
@@ -76,6 +80,8 @@ Future<StickerExport> exportStickerBatch(
         succeeded = true;
       } on ExportCancelled {
         wasCancelled = true;
+      } on FfmpegNotFoundException catch (e) {
+        failures.add('${sticker.name} · ${e.message.split('\n').first}');
       } on FileSystemException catch (e) {
         failures.add('${sticker.name} · ${e.osError?.message ?? e.message}');
       } on FormatException catch (e) {

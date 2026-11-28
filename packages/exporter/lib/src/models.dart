@@ -89,11 +89,13 @@ class ExportOptions {
     this.maxGifBytes,
     this.whiteBackground = false,
     this.concurrency = 2,
+    this.ffmpegPath,
   });
 
   const ExportOptions.original({
     this.whiteBackground = false,
     this.concurrency = 2,
+    this.ffmpegPath,
   }) : maxSide = 512,
        maxFps = 25,
        maxGifBytes = null;
@@ -102,6 +104,7 @@ class ExportOptions {
     ExportPreset preset, {
     bool whiteBackground = false,
     int concurrency = 2,
+    String? ffmpegPath,
   }) => switch (preset) {
     ExportPreset.qqStandard => ExportOptions(
       maxSide: 300,
@@ -109,6 +112,7 @@ class ExportOptions {
       maxGifBytes: 1024 * 1024,
       whiteBackground: whiteBackground,
       concurrency: concurrency,
+      ffmpegPath: ffmpegPath,
     ),
     ExportPreset.qqHd => ExportOptions(
       maxSide: 512,
@@ -116,10 +120,12 @@ class ExportOptions {
       maxGifBytes: 2 * 1024 * 1024,
       whiteBackground: whiteBackground,
       concurrency: concurrency,
+      ffmpegPath: ffmpegPath,
     ),
     ExportPreset.original => ExportOptions.original(
       whiteBackground: whiteBackground,
       concurrency: concurrency,
+      ffmpegPath: ffmpegPath,
     ),
   };
 
@@ -128,6 +134,7 @@ class ExportOptions {
   final int? maxGifBytes;
   final bool whiteBackground;
   final int concurrency;
+  final String? ffmpegPath;
 
   ExportOptions copyWith({
     int? maxSide,
@@ -135,13 +142,23 @@ class ExportOptions {
     int? maxGifBytes,
     bool? whiteBackground,
     int? concurrency,
+    String? ffmpegPath,
   }) => ExportOptions(
     maxSide: maxSide ?? this.maxSide,
     maxFps: maxFps ?? this.maxFps,
     maxGifBytes: maxGifBytes ?? this.maxGifBytes,
     whiteBackground: whiteBackground ?? this.whiteBackground,
     concurrency: concurrency ?? this.concurrency,
+    ffmpegPath: ffmpegPath ?? this.ffmpegPath,
   );
+}
+
+class FfmpegNotFoundException implements Exception {
+  const FfmpegNotFoundException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
 }
 
 class ExportCancelled implements Exception {

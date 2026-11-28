@@ -55,7 +55,25 @@ Windows 上的 Telegram 贴纸包下载器。输入一个或多个贴纸包链�
 .\TGPicToQQ.exe --forget-token
 ```
 
-常用参数：`--retry-failed`、`--concurrency <1-8>`、`--preset <qq|hd|original>`、`--white-bg`。无人值守运行可通过 `TELEGRAM_BOT_TOKEN` 环境变量提供 Token。
+常用参数：`--retry-failed`、`--concurrency <1-8>`、`--preset <qq|hd|original>`、`--white-bg`、`--ffmpeg <路径>`。无人值守运行可通过 `TELEGRAM_BOT_TOKEN` 环境变量提供 Token。
+
+### 命令行导出与 FFmpeg 配置
+
+单文件版 `TGPicToQQ.exe` 仅包含下载核心，使用 `--export` 或 `--export-only` 转换 WebP/PNG/WebM 时需要本机具备 `ffmpeg`（`.tgs` 矢量动画暂需使用桌面端导出）。程序会按以下顺序自动查找 FFmpeg：
+
+1. `--ffmpeg <路径>` 参数指定的路径
+2. 环境变量 `FFMPEG_PATH`
+3. 程序同目录下的 `media\ffmpeg.exe`（例如将桌面便携包中的 `media` 目录放在旁侧）
+4. 本机缓存目录 `%LOCALAPPDATA%\TGPicToQQ\media\ffmpeg.exe`
+5. 系统 `PATH` 中的 `ffmpeg`
+
+Windows 下可任选以下命令安装后加入 `PATH`，或将 `ffmpeg.exe` 放到上述目录中：
+
+```powershell
+winget install Gyan.FFmpeg
+# 或使用 Scoop：
+scoop install ffmpeg
+```
 
 ## 开发与测试
 
